@@ -2,90 +2,154 @@ import asyncio
 import websockets
 import json
 from collections import deque
+from typing import Set
 
-ticks = deque(maxlen=1000)
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+import uvicorn
 
-latest_book = {"bid": None, "ask": None}
+app = FastAPI()
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+)
 
 
-async def consume_book():
+ticks: deque = deque(maxlen=1000)
+
+latest_book: dict = {"bid": None, "ask": None}
+
+clients: Set[WebSocket] = set()
+
+_vwap_pv: float = 0.0
+_vwap_v: float = 0.0
+
+
+async def broadcast(payload: dict) -> None:
+    dead: set[WebSocket] = set()
+    for client in clients:
+        try:
+            await client.send_json(payload)
+        except:
+            dead.add(client)
+
+    clients.difference_update(dead)
+
+
+@app.websocket("/ws")
+async def ws_endpoint(websocket: WebSocket) -> None:
+    await websocket.accept()
+    client.add(websocket)
+
+    try:
+        while True:
+            await asyncio.sleep(10)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        clients.discard(websocket)
+
+
+async def consume_book() -> None:
     url = "wss://stream.binance.com:9443/ws/btcusdt@bookTicker"
 
-    async with websockets.connect(url) as ws:
-        while True:
-            data = json.loads(await ws.recv())
+    while True:
+        try:
+            async with websockets.connect(url) as ws:
+                while True:
+                    data = json.loads(await ws.recv())
+                    latest_book["bid"] = float(data["b"])
+                    latest_book["ask"] = float(data["a"])
+        except Exception as exc:
+            print(f"[BOOK] Reconnecting after error: {exc}")
+            await asyncio.sleep(1)
 
-            latest_book["bid"] = float(data["b"])
-            latest_book["ask"] = float(data["a"])
 
-
-async def consume_trade():
+async def consume_trade() -> None:
+    global _vwap_pv, _vwap_v
     url = "wss://stream.binance.com:9443/ws/btcusdt@trade"
 
-    async with websockets.connect(url) as ws:
-        while True:
-            data = json.loads(await ws.recv())
+    while True:
+        try:
+            async with websockets.connect(url) as ws:
+                while True:
+                    data = json.loads(await ws.recv())
 
-            if latest_book["bid"] is None:
-                continue
+                if latest_book["bid"] is None:
+                    continue
 
-            tick = {
-                "price": float(data["p"]),
-                "qty": float(data["q"]),
-                "timestamp": data["T"],
-                "bid": latest_book["bid"],
-                "ask": latest_book["ask"],
-                "mid": (latest_book["bid"] + latest_book["ask"]) / 2,
-            }
+                price = float(data["p"])
+                qty = float(data["q"])
+                ts = data["T"]
+                bid = latest_book["bid"]
+                ask = latest_book["ask"]
+                mid = (bid + ask) / 2.0
 
-            ticks.append(tick)
+                tick = {
+                    "price": price,
+                    "qty": qty,
+                    "ts": ts,
+                    "bid": bid,
+                    "ask": ask,
+                    "mid": mid,
+                }
 
-            if len(ticks) > 0:
-                total_price_volume = sum(t["price"] * t["qty"] for t in ticks)
-                total_volume = sum(t["qty"] for t in ticks)
+                ticks.append(tick)
 
-                vwap = total_price_volume / total_volume if total_volume > 0 else 0
-            spread = tick["ask"] - tick["bid"]
+                _vwap_pv += price * qty
+                _vwap_v += qty
 
-            spread_trend = "N/A"
+                vwap = _vwap_pv / _vwap_v
 
-            if len(ticks) >= 100:
+                spread = ask - bid
+                spread_bps = (spread / mid) * 10_000
 
-                recent_avg = sum(t["ask"] - t["bid"] for t in list(ticks)[-50:]) / 50
+                spread_trend = "N/A"
+                if len(ticks) >= 100:
+                    recent = sum(t["ask"] - t["bid"] for t in list(ticks)[-50:]) / 50
+                    old = sum(t["ask"] - t["bid"] for t in list(ticks)[-100:-50]) / 50
+                    spread_trend = "Widening" if recent > old else "Tightening"
 
-                old_avg = sum(t["ask"] - t["bid"] for t in list(ticks)[-100:-50]) / 50
+                # ── Mid-price velocity ($/s over last 10 ticks) ───────
+                velocity = 0.0
+                if len(ticks) >= 10:
+                    newest = ticks[-1]
+                    oldest = ticks[-10]
+                    dt = (newest["ts"] - oldest["ts"]) / 1_000
+                    if dt > 0:
+                        velocity = (newest["mid"] - oldest["mid"]) / dt
 
-                spread_trend = "Widening" if recent_avg > old_avg else "Tightening"
+                # ── Tick-over-tick mid change ─────────────────────────
+                mid_change = 0.0
+                if len(ticks) >= 2:
+                    mid_change = ticks[-1]["mid"] - ticks[-2]["mid"]
 
-            velocity = 0
+                await broadcast(
+                    {
+                        "price": price,
+                        "qty": qty,
+                        "bid": bid,
+                        "ask": ask,
+                        "mid": mid,
+                        "spread": spread,
+                        "spread_bps": spread_bps,
+                        "vwap": vwap,
+                        "velocity": velocity,
+                        "mid_change": mid_change,
+                        "spread_trend": spread_trend,
+                        "ts": ts,
+                    }
+                )
 
-            if len(ticks) >= 100:
-
-                newest = ticks[-1]
-                oldest = ticks[-100]
-
-                dt = (newest["timestamp"] - oldest["timestamp"]) / 1000
-
-                if dt > 0:
-                    velocity = (newest["mid"] - oldest["mid"]) / dt
-
-            mid_change = 0
-
-            if len(ticks) >= 2:
-                mid_change = ticks[-1]["mid"] - ticks[-2]["mid"]
-
-            print(
-                f"Price={tick['price']:.2f} | "
-                f"VWAP={vwap:.2f} | "
-                f"Spread={spread:.4f} | "
-                f"Mid={tick['mid']:.2f} | "
-                f"Velocity={velocity:.4f} | "
-                f"SpreadTrend={spread_trend}"
-            )
+        except Exception as exc:
+            print(f"[trade] reconnecting after error: {exc}")
+            await asyncio.sleep(1)
 
 
-async def main():
-    await asyncio.gather(consume_book(), consume_trade())
+@app.on_event("startup")
+async def startup() -> None:
+    asyncio.create_task(consume_book())
+    asyncio.create_task(consume_trade())
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    uvicorn.run("server:app", host="0.0.0.0", port=8000, log_level="warning")
