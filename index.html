@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Level 1 Market Data Engine/Orderbook · BTC/USDT</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --bg: #0d0d0f;
+      --surface: #16171a;
+      --border: rgba(255, 255, 255, 0.07);
+      --text: #e8e8ea;
+      --muted: #6b6b72;
+      --green: #22c55e;
+      --red: #ef4444;
+      --blue: #378ADD;
+      --mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+      padding: 20px 24px;
+      min-height: 100vh;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .logo {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: var(--muted);
+    }
+
+    .pair {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .status {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .dot.live {
+      background: var(--green);
+    }
+
+    .dot.error {
+      background: var(--red);
+    }
+
+    .price-block {
+      margin-bottom: 24px;
+    }
+
+    #big-price {
+      font-size: 44px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      line-height: 1;
+      transition: color 0.12s;
+    }
+
+    .price-sub {
+      display: flex;
+      gap: 12px;
+      margin-top: 6px;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    #mid-change {
+      font-weight: 500;
+    }
+
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 0.5px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+
+    .card-label {
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 0.09em;
+      margin-bottom: 7px;
+    }
+
+    .card-value {
+      font-size: 15px;
+      font-weight: 500;
+    }
+
+    .card-sub {
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+
+    .trend-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    #spread-trend {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 11px;
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--muted);
+      border: 0.5px solid var(--border);
+      letter-spacing: 0.03em;
+    }
+
+
+    .panel {
+      background: var(--surface);
+      border: 0.5px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin-bottom: 10px;
+    }
+
+    .panel-label {
+      font-size: 10px;
+      color: var(--muted);
+      letter-spacing: 0.09em;
+      margin-bottom: 12px;
+    }
+
+    .chart-wrap {
+      position: relative;
+      height: 150px;
+    }
+
+    #tick-log {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 2;
+      max-height: 130px;
+      overflow: hidden;
+    }
+
+    #tick-log span.up {
+      color: var(--green);
+    }
+
+    #tick-log span.down {
+      color: var(--red);
+    }
+
+    #tick-log span.flat {
+      color: var(--muted);
+    }
+
+    /* ── reconnect notice ── */
+    #reconnect-notice {
+      display: none;
+      background: rgba(239, 68, 68, 0.08);
+      border: 0.5px solid rgba(239, 68, 68, 0.3);
+      border-radius: 6px;
+      padding: 10px 14px;
+      color: var(--red);
+      font-size: 12px;
+      margin-bottom: 16px;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="header">
+    <span class="logo">PULSE</span>
+    <span class="pair">BTC/USDT · Binance</span>
+    <div class="status">
+      <span id="dot" class="dot"></span>
+      <span id="status-text">Connecting…</span>
+    </div>
+  </div>
+
+  <div id="reconnect-notice">⚠ Connection lost — reconnecting…</div>
+
+  <div class="price-block">
+    <div id="big-price">—</div>
+    <div class="price-sub">
+      <span id="mid-change">—</span>
+      <span>mid Δ</span>
+      <span>·</span>
+      <span id="tick-count">tick #0</span>
+    </div>
+  </div>
+
+  <div class="metrics">
+    <div class="card">
+      <div class="card-label">BID</div>
+      <div id="bid" class="card-value" style="color: var(--green)">—</div>
+    </div>
+    <div class="card">
+      <div class="card-label">ASK</div>
+      <div id="ask" class="card-value" style="color: var(--red)">—</div>
+    </div>
+    <div class="card">
+      <div class="card-label">MID</div>
+      <div id="mid" class="card-value">—</div>
+    </div>
+    <div class="card">
+      <div class="card-label">SPREAD</div>
+      <div id="spread" class="card-value">—</div>
+      <div id="spread-bps" class="card-sub">— bps</div>
+    </div>
+    <div class="card">
+      <div class="card-label">VWAP</div>
+      <div id="vwap" class="card-value">—</div>
+    </div>
+    <div class="card">
+      <div class="card-label">VELOCITY</div>
+      <div id="velocity" class="card-value">—</div>
+      <div class="card-sub">$/s</div>
+    </div>
+  </div>
+
+  <div class="trend-row">
+    <span>SPREAD TREND</span>
+    <span id="spread-trend">Collecting data…</span>
+  </div>
+
+  <div class="panel">
+    <div class="panel-label">PRICE — last 100 ticks</div>
+    <div class="chart-wrap">
+      <canvas id="priceChart"></canvas>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-label">TICK LOG</div>
+    <div id="tick-log"></div>
+  </div>
+
+  <script>
+
+    function fmt(n, d) {
+      return n.toLocaleString('en-US', {
+        minimumFractionDigits: d,
+        maximumFractionDigits: d,
+      });
+    }
+
+    const priceHistory = [];
+    const ctx = document.getElementById('priceChart').getContext('2d');
+
+    const chart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          data: [],
+          borderColor: '#378ADD',
+          borderWidth: 1.5,
+          pointRadius: 0,
+          tension: 0.25,
+          fill: true,
+          backgroundColor: 'rgba(55,138,221,0.07)',
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        plugins: { legend: { display: false }, tooltip: { enabled: false } },
+        scales: {
+          x: { display: false },
+          y: {
+            grid: { color: 'rgba(255,255,255,0.05)' },
+            border: { dash: [3, 5] },
+            ticks: {
+              color: '#6b6b72',
+              font: { size: 10, family: 'monospace' },
+              maxTicksLimit: 4,
+              callback: v => '$' + v.toLocaleString(),
+            },
+          },
+        },
+      },
+    });
+
+    let tickN = 0;
+
+    function updateUI(t) {
+      tickN++;
+
+      const pe = document.getElementById('big-price');
+      const prev = parseFloat(pe.dataset.prev || t.price);
+      pe.textContent = '$' + fmt(t.price, 2);
+      pe.style.color = t.price > prev ? '#22c55e'
+        : t.price < prev ? '#ef4444'
+          : '#e8e8ea';
+      pe.dataset.prev = t.price;
+
+      const mc = document.getElementById('mid-change');
+      mc.textContent = (t.mid_change >= 0 ? '+' : '') + fmt(t.mid_change, 4);
+      mc.style.color = t.mid_change > 0 ? '#22c55e'
+        : t.mid_change < 0 ? '#ef4444'
+          : '#6b6b72';
+
+      document.getElementById('tick-count').textContent = 'tick #' + tickN;
+      document.getElementById('bid').textContent = '$' + fmt(t.bid, 2);
+      document.getElementById('ask').textContent = '$' + fmt(t.ask, 2);
+      document.getElementById('mid').textContent = '$' + fmt(t.mid, 2);
+      document.getElementById('spread').textContent = fmt(t.spread, 4);
+      document.getElementById('spread-bps').textContent = fmt(t.spread_bps, 2) + ' bps';
+      document.getElementById('vwap').textContent = '$' + fmt(t.vwap, 2);
+
+      const ve = document.getElementById('velocity');
+      ve.textContent = (t.velocity >= 0 ? '+' : '') + fmt(t.velocity, 4);
+      ve.style.color = t.velocity > 1 ? '#22c55e'
+        : t.velocity < -1 ? '#ef4444'
+          : '#e8e8ea';
+
+      const st = document.getElementById('spread-trend');
+      if (t.spread_trend === 'N/A') {
+        st.textContent = 'Collecting data…';
+        st.style.background = 'var(--surface)';
+        st.style.color = 'var(--muted)';
+      } else if (t.spread_trend === 'Widening') {
+        st.textContent = '▲ Widening';
+        st.style.background = 'rgba(239,68,68,0.1)';
+        st.style.color = '#ef4444';
+      } else {
+        st.textContent = '▼ Tightening';
+        st.style.background = 'rgba(34,197,94,0.1)';
+        st.style.color = '#22c55e';
+      }
+
+      priceHistory.push(t.price);
+      if (priceHistory.length > 100) priceHistory.shift();
+      chart.data.labels = priceHistory.map((_, i) => i);
+      chart.data.datasets[0].data = [...priceHistory];
+      chart.update('none');
+
+      const log = document.getElementById('tick-log');
+      const line = document.createElement('div');
+      const now = new Date();
+      const ts = now.toTimeString().slice(0, 8);
+      const dir = t.mid_change > 0 ? 'up' : t.mid_change < 0 ? 'down' : 'flat';
+      const arrow = dir === 'up' ? '▲' : dir === 'down' ? '▼' : '─';
+
+      line.innerHTML =
+        `[${ts}] #${String(tickN).padStart(5, '0')} ` +
+        `<span class="${dir}">${arrow} ${fmt(t.price, 2)}</span> ` +
+        `bid=${fmt(t.bid, 2)} ask=${fmt(t.ask, 2)} ` +
+        `spread=${fmt(t.spread, 4)} qty=${t.qty.toFixed(4)}`;
+
+      log.insertBefore(line, log.firstChild);
+      while (log.children.length > 6) log.removeChild(log.lastChild);
+    }
+
+    const WS_URL = 'ws://localhost:8000/ws';
+    let ws;
+
+    function connect() {
+      ws = new WebSocket(WS_URL);
+
+      ws.onopen = () => {
+        document.getElementById('dot').className = 'dot live';
+        document.getElementById('status-text').textContent = 'Live';
+        document.getElementById('reconnect-notice').style.display = 'none';
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          updateUI(JSON.parse(event.data));
+        } catch (e) {
+          console.error('parse error', e);
+        }
+      };
+
+      ws.onclose = ws.onerror = () => {
+        document.getElementById('dot').className = 'dot error';
+        document.getElementById('status-text').textContent = 'Reconnecting…';
+        document.getElementById('reconnect-notice').style.display = 'block';
+        setTimeout(connect, 2000);
+      };
+    }
+
+    connect();
+  </script>
+</body>
+
+</html>
